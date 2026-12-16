@@ -105,7 +105,8 @@
 
   function migrate() {
     state.settings = state.settings || {};
-    if (state.settings.businessName === 'Siddharth Masas') state.settings.businessName = APP_NAME; // old default name
+    // until the user types their own business name, always show the app name (replaces older default names)
+    if (!state.settings.nameEdited) state.settings.businessName = APP_NAME;
     state.days = state.days || {};
     state.brands = state.brands || [];
     state.products.forEach((p) => { if (p.active === undefined) p.active = true; });
@@ -1296,7 +1297,10 @@
       }
       case 'prod-active': P(el.dataset.id).active = el.checked; save(); break;
       case 'brand-color': B(el.dataset.id).color = el.value; save(); render(); break;
-      case 'setting': state.settings[el.dataset.field] = el.value; save(); renderSide(); break;
+      case 'setting':
+        state.settings[el.dataset.field] = el.value;
+        if (el.dataset.field === 'businessName') state.settings.nameEdited = true;
+        save(); renderSide(); break;
     }
   });
 
