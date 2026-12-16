@@ -315,7 +315,8 @@
 
   function renderSide() {
     const name = state.settings.businessName || APP_NAME;
-    const initials = name.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
+    const words = name.trim().split(/\s+/);
+    const initials = (words.length > 1 ? words.map((w) => w[0]).join('') : (name.match(/[A-Z]/g) || [name[0]]).join('')).slice(0, 2).toUpperCase();
     const lastBackup = state.settings.lastBackup ? Math.floor((Date.now() - new Date(state.settings.lastBackup)) / 864e5) : null;
     let fileLine;
     if (fileStatus === 'ok') fileLine = `<span class="dot"></span>Auto-saving to file`;
