@@ -72,13 +72,14 @@
     eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
     edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
     ledger: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/>',
+    list: '<path d="M8 6h13M8 12h13M8 18h13"/><circle cx="3.5" cy="6" r="1"/><circle cx="3.5" cy="12" r="1"/><circle cx="3.5" cy="18" r="1"/>',
     file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
   };
   const icon = (n) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICON[n] || ''}</svg>`;
 
   // ============================================================== state
   let state;
-  let ui = { page: 'dashboard', date: today(), route: null, allCols: false, crateAll: false, billAll: false, rateAll: false, custRoute: 'all', search: '' };
+  let ui = { page: 'dashboard', date: today(), route: null, allCols: false, crateAll: false, billAll: false, rateAll: false, custRoute: 'all', search: '', orderMode: 'quick', qeCust: null, qeProd: null, qeRoute: 'all', qeFocus: null, payCust: null };
   let fileHandle = null;
   let fileStatus = 'none'; // none | ok | needs-permission | error
   let lastSaved = null;
@@ -132,7 +133,7 @@
     }
     writeLinkedFile();
   }
-  function saveUI() { localStorage.setItem(UI_KEY, JSON.stringify({ route: ui.route, allCols: ui.allCols, crateAll: ui.crateAll, billAll: ui.billAll, rateAll: ui.rateAll, custRoute: ui.custRoute, page: ui.page })); }
+  function saveUI() { localStorage.setItem(UI_KEY, JSON.stringify({ route: ui.route, allCols: ui.allCols, crateAll: ui.crateAll, billAll: ui.billAll, rateAll: ui.rateAll, custRoute: ui.custRoute, page: ui.page, orderMode: ui.orderMode, qeRoute: ui.qeRoute })); }
 
   // ---- linked JSON file (Chrome / Edge) — survives browser data clearing
   const idb = {
@@ -356,6 +357,7 @@
   }
 
   function render() {
+    removeComboLists();
     renderSide();
     renderTop();
     const fn = VIEWS[ui.page] || VIEWS.dashboard;
@@ -379,8 +381,10 @@
     const el = document.createElement('div');
     el.className = 'toast ' + (kind || '');
     el.innerHTML = msg;
-    $('#toasts').appendChild(el);
-    setTimeout(() => el.remove(), 3200);
+    const box = $('#toasts');
+    box.appendChild(el);
+    while (box.children.length > 2) box.firstElementChild.remove(); // keep at most 2 on screen
+    setTimeout(() => el.remove(), 2600);
   }
   let modalOnClose = null;
   function modal({ title, body, foot, wide, onClose }) {
@@ -391,7 +395,7 @@
     const first = $('#modal-root input:not([type=checkbox]), #modal-root select');
     if (first) setTimeout(() => first.focus(), 30);
   }
-  function closeModal() { $('#modal-root').innerHTML = ''; const f = modalOnClose; modalOnClose = null; if (f) f(); }
+  function closeModal() { $('#modal-root').innerHTML = ''; removeComboLists(); const f = modalOnClose; modalOnClose = null; if (f) f(); }
   function confirmBox(title, text, okLabel, danger) {
     return new Promise((res) => {
       modal({
@@ -505,7 +509,14 @@
     return [...set].filter((id) => P(id)).sort((a, b) => order[a] - order[b]);
   }
 
-  VIEWS.orders = () => {
+  const modeSwitch = () => `<div class="tabs mode-tabs">
+      <button class="tab ${ui.orderMode !== 'sheet' ? 'active' : ''}" data-action="order-mode" data-id="quick">${icon('list')} Quick entry</button>
+      <button class="tab ${ui.orderMode === 'sheet' ? 'active' : ''}" data-action="order-mode" data-id="sheet">${icon('orders')} Sheet view</button></div>`;
+
+  VIEWS.orders = () => (ui.orderMode === 'sheet' ? sheetView() : quickView());
+  AFTER.orders = () => (ui.orderMode === 'sheet' ? applyGridSearch() : mountQuick());
+
+  function sheetView() {
     if (!state.routes.length) return `<div class="card empty">No routes yet. Add one in Customers.</div>`;
     const rid = ui.route;
     const d = getDay(ui.date);
@@ -527,6 +538,7 @@
     const foot = cols.map((pid) => { const q = custs.reduce((s, c) => s + (d.orders[c.id]?.[pid]?.q || 0), 0); return `<td data-tot="${pid}">${q ? qty(q) + `<span class="cr">${crateText(q, P(pid).crate)}</span>` : '<span class="faint">·</span>'}</td>`; }).join('');
 
     return `
+      <div class="toolbar">${modeSwitch()}</div>
       <div class="toolbar">
         ${routeTabs('set-route', rid, { stats: st })}
         <span class="grow"></span>
@@ -547,8 +559,263 @@
         <tfoot><tr><td class="namecol">Total</td>${foot}<td class="amtcol" id="grid-total">${money(routeBill)}</td></tr></tfoot>
       </table></div>` : `<div class="card empty"><div class="big">👥</div>No customers in this route yet.<br><br><button class="btn primary" data-action="add-customer" data-id="${rid}">Add customer</button></div>`}
       <div class="hint"><span><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> / <kbd>Enter</kbd> move</span><span>Type <kbd>3c</kbd> = 3 crates · <kbd>2c+5</kbd> = 2 crates + 5 · <kbd>40+20</kbd> adds</span><span><span class="bdot" style="background:var(--warn)"></span> orange numbers = customer has a special rate</span><span>Saved automatically</span></div>`;
-  };
-  AFTER.orders = () => applyGridSearch();
+  }
+
+  // ---------------------------------------------------------------- dropdown that also accepts new values
+  // options(): [{ value, label, sub (HTML), search }]. onAddNew(text) may return a new value to select.
+  let openCombo = null;
+  function removeComboLists() { $$('body > .combo-list').forEach((x) => x.remove()); openCombo = null; }
+  function combobox({ value = null, options, placeholder = '', allowNew = false, addLabel = 'Add', onAddNew, onPick, id }) {
+    const wrap = document.createElement('div');
+    wrap.className = 'combo';
+    wrap.innerHTML = `<input class="input" type="text" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" ${id ? `id="${id}"` : ''} placeholder="${esc(placeholder)}"><span class="combo-new hidden">NEW</span><button class="combo-toggle" type="button" tabindex="-1" aria-label="Show options">${icon('down')}</button>`;
+    const inp = wrap.querySelector('input'), newTag = wrap.querySelector('.combo-new'), toggle = wrap.querySelector('.combo-toggle');
+    const list = document.createElement('ul');
+    list.className = 'combo-list hidden';
+    list.setAttribute('role', 'listbox');
+    let items = [], active = -1, open = false, selected = value;
+    const opts = () => options() || [];
+    const labelOf = (v) => opts().find((o) => o.value === v)?.label || '';
+    const exact = (t) => opts().find((o) => o.label.toLowerCase() === t.trim().toLowerCase());
+    inp.value = labelOf(selected);
+
+    const updateNew = () => { const t = inp.value.trim(); newTag.classList.toggle('hidden', !allowNew || !t || !!exact(t) || t === labelOf(selected)); };
+    function position() {
+      const r = inp.getBoundingClientRect();
+      const below = window.innerHeight - r.bottom;
+      list.style.left = `${r.left}px`;
+      list.style.width = `${Math.max(r.width, 240)}px`;
+      if (below < 260 && r.top > below) { list.style.top = ''; list.style.bottom = `${window.innerHeight - r.top + 4}px`; list.style.maxHeight = `${Math.min(320, r.top - 12)}px`; }
+      else { list.style.bottom = ''; list.style.top = `${r.bottom + 4}px`; list.style.maxHeight = `${Math.min(320, below - 12)}px`; }
+    }
+    const hl = (text, w) => {
+      const t = esc(text);
+      if (!w) return t;
+      const i = text.toLowerCase().indexOf(w);
+      return i < 0 ? t : esc(text.slice(0, i)) + '<mark>' + esc(text.slice(i, i + w.length)) + '</mark>' + esc(text.slice(i + w.length));
+    };
+    function fill(q) {
+      q = (q || '').trim().toLowerCase();
+      const words = q.split(/\s+/).filter(Boolean);
+      const matches = opts().filter((o) => { const hay = `${o.label} ${o.search || ''}`.toLowerCase(); return words.every((w) => hay.includes(w)); }).slice(0, 100);
+      items = matches.map((o) => ({ type: 'opt', ...o }));
+      if (allowNew && q && !exact(q)) items.push({ type: 'add', label: inp.value.trim() });
+      list.innerHTML = items.length
+        ? items.map((it, i) => (it.type === 'add'
+          ? `<li class="add" data-i="${i}">${icon('plus')} ${esc(addLabel)} “${esc(it.label)}”</li>`
+          : `<li data-i="${i}" class="${it.value === selected ? 'sel' : ''}"><span class="cl">${hl(it.label, words[0])}</span>${it.sub ? `<span class="cs">${it.sub}</span>` : ''}</li>`)).join('')
+        : `<li class="none">${q ? 'No matches' : 'Nothing here yet'}</li>`;
+      active = q ? (items.length ? 0 : -1) : items.findIndex((it) => it.value === selected);
+      paint();
+    }
+    function paint() {
+      [...list.children].forEach((li, i) => li.classList.toggle('active', i === active));
+      if (active >= 0) list.children[active]?.scrollIntoView({ block: 'nearest' });
+    }
+    function show(q) {
+      if (openCombo && openCombo !== api) openCombo.hide();
+      if (!list.isConnected) document.body.appendChild(list);
+      fill(q);
+      list.classList.remove('hidden');
+      position();
+      open = true; openCombo = api;
+      inp.setAttribute('aria-expanded', 'true');
+    }
+    function hide() {
+      list.classList.add('hidden');
+      open = false;
+      if (openCombo === api) openCombo = null;
+      inp.setAttribute('aria-expanded', 'false');
+    }
+    function set(v) {
+      selected = v;
+      inp.value = labelOf(v);
+      updateNew();
+      if (onPick) onPick(v);
+    }
+    async function choose(i) {
+      const it = items[i];
+      if (!it) return;
+      hide();
+      if (it.type === 'add') { const v = onAddNew ? await onAddNew(it.label) : null; if (v) set(v); return; }
+      set(it.value);
+    }
+    list.addEventListener('mousedown', (e) => { const li = e.target.closest('li[data-i]'); if (li) { e.preventDefault(); choose(+li.dataset.i); } });
+    inp.addEventListener('focus', () => { inp.select(); show(''); });
+    inp.addEventListener('click', () => { if (!open) show(''); });
+    inp.addEventListener('input', () => { show(inp.value); updateNew(); });
+    inp.addEventListener('blur', () => {
+      hide();
+      const m = exact(inp.value);
+      if (m && m.value !== selected) set(m.value);
+      else if (!m) { inp.value = labelOf(selected); updateNew(); }
+    });
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown') { e.preventDefault(); if (!open) show(inp.value); else { active = Math.min(items.length - 1, active + 1); paint(); } }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); active = Math.max(0, active - 1); paint(); }
+      else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); if (open && active >= 0) choose(active); }
+      else if (e.key === 'Escape' && open) { e.preventDefault(); e.stopPropagation(); hide(); }
+      else if (e.key === 'Tab' && open && active >= 0 && inp.value.trim() && items[active]?.type === 'opt') { const it = items[active]; hide(); set(it.value); }
+    });
+    toggle.addEventListener('mousedown', (e) => { e.preventDefault(); if (open) hide(); else { inp.focus(); show(''); } });
+    const api = { el: wrap, input: inp, hide, reposition: () => open && position(), get value() { return selected; }, set value(v) { selected = v; inp.value = labelOf(v); updateNew(); }, focus: () => inp.focus() };
+    return api;
+  }
+  window.addEventListener('resize', () => openCombo && openCombo.reposition());
+  document.addEventListener('scroll', (e) => { if (openCombo && !(e.target.classList && e.target.classList.contains('combo-list'))) openCombo.reposition(); }, true);
+
+  // ---------------------------------------------------------------- quick entry (dropdown based)
+  function custOptions() {
+    const d = getDay(ui.date);
+    const rIndex = {}; state.routes.forEach((r, i) => { rIndex[r.id] = i; });
+    return state.customers.filter((c) => c.active)
+      .map((c, i) => ({ c, i })).sort((a, b) => (rIndex[a.c.routeId] - rIndex[b.c.routeId]) || a.i - b.i)
+      .map(({ c }) => ({
+        value: c.id, label: c.name, search: R(c.routeId)?.name || '',
+        sub: `${esc(R(c.routeId)?.name || '')}${d.orders[c.id] ? ` · <b class="ok-t">${money(billOf(d, c.id))}</b>` : ''}`,
+      }));
+  }
+  function productOptions(cid) {
+    const c = C(cid);
+    const inRoute = new Set(c ? R(c.routeId)?.productIds || [] : []);
+    const o = c ? getDay(ui.date).orders[c.id] || {} : {};
+    const order = productOrder();
+    return state.products.filter((p) => p.active)
+      .sort((a, b) => (inRoute.has(b.id) - inRoute.has(a.id)) || order[a.id] - order[b.id])
+      .map((p) => {
+        const r = c ? rateOf(c.id, p.id) : p.rate;
+        return {
+          value: p.id, label: p.name, search: B(p.brand).name,
+          sub: `<span class="bdot" style="background:${B(p.brand).color}"></span> ${esc(B(p.brand).name)} · ${r ? '₹' + qty(r) : '<b class="danger-t">no rate</b>'}${c && isSpecial(c.id, p.id) ? ' <b class="warn-t">special</b>' : ''}${o[p.id] ? ` · <b class="ok-t">in order: ${qty(o[p.id].q)}</b>` : ''}`,
+        };
+      });
+  }
+
+  function quickView() {
+    const d = getDay(ui.date);
+    const c = C(ui.qeCust);
+    let panel;
+    if (!c) {
+      panel = `<div class="card qe-panel"><div class="empty"><div class="big">🧾</div><b>Pick a customer to start</b><br><span class="muted">Their order and bill for ${fmtDate(ui.date, { day: 'numeric', month: 'short' })} will appear here.</span></div></div>`;
+    } else {
+      const o = d.orders[c.id] || {};
+      const order = productOrder();
+      const lines = Object.entries(o).sort((a, b) => order[a[0]] - order[b[0]]);
+      const prev = balanceBefore(c.id, ui.date), bill = billOf(d, c.id), pay = payOf(d, c.id);
+      panel = `<div class="card qe-panel">
+        <div class="card-h"><div><h3>${esc(c.name)}</h3><div class="muted" style="font-size:12.5px">${esc(R(c.routeId)?.name || '')}${c.phone ? ' · ' + esc(c.phone) : ''}${Object.keys(c.rates).length ? ` · <span class="warn-t">${Object.keys(c.rates).length} special rates</span>` : ''}</div></div>
+          <span class="grow" style="flex:1"></span>
+          <button class="btn sm" data-action="qe-repeat">${icon('copy')} Repeat last order</button>
+          ${lines.length ? `<button class="btn sm" data-action="view-bill" data-id="${c.id}">${icon('eye')} Bill</button>` : ''}</div>
+        ${lines.length ? `<div class="tbl-wrap"><table class="tbl">
+          <thead><tr><th>Product</th><th class="num" style="width:110px">Qty</th><th class="num">Rate</th><th class="num">Amount</th><th></th></tr></thead>
+          <tbody>${lines.map(([pid, l]) => { const r = lineRate(c.id, pid, l); const p = P(pid); return `<tr>
+            <td><span class="bdot" style="background:${B(p?.brand).color}"></span> <b>${esc(p?.name || pid)}</b>${p && p.crate > 1 ? `<div class="split">${crateText(l.q, p.crate)}</div>` : ''}</td>
+            <td class="num"><input class="input num" style="width:90px;text-align:right" data-action="qe-line" data-id="${pid}" value="${qty(l.q).replace(/,/g, '')}" inputmode="decimal"></td>
+            <td class="num ${isSpecial(c.id, pid) ? 'warn-t' : ''}">${r ? qty(r) : '<b class="danger-t">no rate</b>'}</td>
+            <td class="num"><b>${money(l.q * r)}</b></td>
+            <td class="num"><button class="btn ghost icon sm danger" data-action="qe-del" data-id="${pid}" title="Remove">${icon('trash')}</button></td></tr>`; }).join('')}</tbody>
+          <tfoot><tr><td colspan="3">Today's bill</td><td class="num">${money(bill)}</td><td></td></tr></tfoot></table></div>
+          <div class="qe-sum"><span>Previous balance <b>${money(prev)}</b></span><span>Received today <b>${money(pay)}</b></span><span>Balance after today <b class="${prev + bill - pay > 0.5 ? 'warn-t' : ''}">${money(prev + bill - pay)}</b></span></div>`
+        : `<div class="empty">No items yet for ${fmtDate(ui.date, { day: 'numeric', month: 'short' })}.<br><span class="muted">Choose a product on the left, or press “Repeat last order”.</span><div style="margin-top:10px" class="muted">Previous balance: <b>${money(prev)}</b></div></div>`}
+      </div>`;
+    }
+
+    const filter = ui.qeRoute;
+    const ordered = state.customers.filter((x) => d.orders[x.id] && (filter === 'all' || x.routeId === filter));
+    const totalBill = ordered.reduce((sum, x) => sum + billOf(d, x.id), 0);
+    const order = productOrder();
+    const list = ordered.map((x) => {
+      const items = Object.entries(d.orders[x.id]).sort((a, b) => order[a[0]] - order[b[0]]);
+      return `<tr class="${x.id === ui.qeCust ? 'cur-row' : ''}" data-action="qe-pick" data-id="${x.id}" style="cursor:pointer">
+        <td><b>${esc(x.name)}</b><div class="split">${esc(R(x.routeId)?.name || '')}</div></td>
+        <td><div class="items-cell">${items.map(([pid, l]) => `<span class="chip">${esc(P(pid)?.name || pid)} <b>${qty(l.q)}</b></span>`).join('')}</div></td>
+        <td class="num"><b>${money(billOf(d, x.id))}</b></td>
+        <td class="num"><button class="btn sm" data-action="qe-pick" data-id="${x.id}">${icon('edit')} Edit</button></td></tr>`;
+    }).join('');
+
+    return `<div class="toolbar">${modeSwitch()}<span class="grow"></span>
+        <button class="btn" data-action="copy-prev-all">${icon('copy')} Repeat yesterday for everyone</button></div>
+      <div class="grid qe">
+        <div class="card qe-form-card">
+          <div class="card-h"><h3>Add to order</h3><span class="muted">${fmtDate(ui.date, { weekday: 'short', day: 'numeric', month: 'short' })}</span></div>
+          <div class="card-b qe-form">
+            <div class="field"><label>1 · Customer</label><div id="qe-cust"></div></div>
+            <div class="field"><label>2 · Product</label><div id="qe-prod"></div></div>
+            <div class="qe-row">
+              <div class="field"><label>3 · Quantity</label><input class="input qe-qty" id="qe-qty" inputmode="decimal" autocomplete="off" placeholder="e.g. 40 or 2c"></div>
+              <div class="field"><label>Rate</label><div class="qe-val" id="qe-rate">—</div></div>
+              <div class="field"><label>Amount</label><div class="qe-val" id="qe-amt">—</div></div>
+            </div>
+            <div class="qe-hint" id="qe-hint">Type to search. <kbd>Enter</kbd> picks and moves to the next box.</div>
+            <div class="qe-actions">
+              <button class="btn primary" data-action="qe-add">${icon('plus')} Add to order</button>
+              <button class="btn" data-action="qe-next">Next customer →</button>
+            </div>
+          </div>
+        </div>
+        ${panel}
+      </div>
+      <div class="card" style="margin-top:16px">
+        <div class="card-h"><h3>Orders on ${fmtDate(ui.date, { day: 'numeric', month: 'short' })}</h3><span class="pill accent">${ordered.length} customers · ${money(totalBill)}</span><span class="grow" style="flex:1"></span>${routeTabs('qe-route', filter, { all: true })}</div>
+        ${ordered.length ? `<div class="tbl-wrap"><table class="tbl qe-list"><thead><tr><th>Customer</th><th>Items</th><th class="num">Amount</th><th></th></tr></thead><tbody>${list}</tbody></table></div>`
+          : `<div class="empty">No orders yet${filter === 'all' ? '' : ' on ' + esc(R(filter)?.name || '')}. Pick a customer above to start.</div>`}
+      </div>`;
+  }
+
+  let qeCombo = null, qpCombo = null;
+  function mountQuick() {
+    qeCombo = combobox({
+      value: ui.qeCust, options: custOptions, placeholder: 'Search customer by name or route…', id: 'qe-cust-input',
+      allowNew: true, addLabel: 'Add new customer',
+      onAddNew: (name) => { customerForm(null, { name, onSaved: (c) => { ui.qeCust = c.id; ui.qeProd = null; ui.qeFocus = 'prod'; render(); } }); return null; },
+      onPick: (id) => { if (id === ui.qeCust) { qpCombo.focus(); return; } ui.qeCust = id; ui.qeProd = null; ui.qeFocus = 'prod'; render(); },
+    });
+    $('#qe-cust').appendChild(qeCombo.el);
+    qpCombo = combobox({
+      value: ui.qeProd, options: () => productOptions(ui.qeCust), placeholder: 'Search product or brand…', id: 'qe-prod-input',
+      allowNew: true, addLabel: 'Add new product',
+      onAddNew: (name) => { openAddProduct({ name, onCreated: (p) => { ui.qeProd = p.id; ui.qeFocus = 'qty'; render(); } }); return null; },
+      onPick: (id) => { ui.qeProd = id; updateQe(); const q = $('#qe-qty'); q.focus(); q.select(); },
+    });
+    $('#qe-prod').appendChild(qpCombo.el);
+    updateQe();
+    const f = ui.qeFocus; ui.qeFocus = null;
+    if (f === 'prod') qpCombo.focus();
+    else if (f === 'qty') $('#qe-qty').focus();
+    else if (f === 'cust') qeCombo.focus();
+  }
+  function updateQe() {
+    const c = C(ui.qeCust), p = P(ui.qeProd);
+    const rateEl = $('#qe-rate'), amtEl = $('#qe-amt'), hint = $('#qe-hint');
+    if (!rateEl) return;
+    if (!c || !p) { rateEl.textContent = '—'; amtEl.textContent = '—'; return; }
+    const r = rateOf(c.id, p.id);
+    const q = parseQty($('#qe-qty').value, p.crate);
+    rateEl.innerHTML = r ? `₹${qty(r)}${isSpecial(c.id, p.id) ? ' <span class="pill warn">special</span>' : ''}` : '<span class="danger-t">not set</span>';
+    amtEl.textContent = Number.isNaN(q) ? '?' : money(q * r);
+    const existing = getDay(ui.date).orders[c.id]?.[p.id];
+    hint.innerHTML = [
+      p.crate > 1 ? `1 crate = ${p.crate} · type <kbd>2c</kbd> for 2 crates` : 'Sold as loose pieces',
+      existing ? `<b class="warn-t">Already in order: ${qty(existing.q)} — this will replace it</b>` : '',
+      !Number.isNaN(q) && q && p.crate > 1 ? `= ${crateText(q, p.crate)}` : '',
+    ].filter(Boolean).join(' · ');
+  }
+  function qeAdd() {
+    const c = C(ui.qeCust), p = P(ui.qeProd);
+    if (!c) { toast('Pick a customer first', 'err'); qeCombo?.focus(); return; }
+    if (!p) { toast('Pick a product', 'err'); qpCombo?.focus(); return; }
+    const v = parseQty($('#qe-qty').value, p.crate);
+    if (Number.isNaN(v) || v <= 0) { toast('Enter a quantity, e.g. 40 or 2c', 'err'); $('#qe-qty').focus(); return; }
+    const d = getDay(ui.date, true);
+    const had = d.orders[c.id]?.[p.id];
+    setQty(d, c.id, p.id, v);
+    if (!R(c.routeId).productIds.includes(p.id)) R(c.routeId).productIds.push(p.id);
+    save();
+    toast(`${had ? 'Updated' : 'Added'} ${esc(p.name)} × ${qty(v)} for ${esc(c.name)}`, 'ok');
+    ui.qeProd = null; ui.qeFocus = 'prod';
+    render();
+  }
 
   function applyGridSearch() {
     const q = ui.search.trim().toLowerCase();
@@ -713,7 +980,13 @@
       else if (l.r && l.r !== rateOf(c.id, pid)) stale++;
     }));
 
-    return `<div class="toolbar">${routeTabs('set-route', rid, { stats: st })}<span class="grow"></span>
+    return `<div class="card pay-bar"><div class="card-b">
+        <div class="field" style="flex:2;min-width:230px"><label>Record a payment — customer</label><div id="pay-cust"></div></div>
+        <div class="field"><label>Amount received ₹</label><input class="input" id="pay-amt" inputmode="decimal" autocomplete="off" placeholder="0" style="width:160px;font-weight:700"></div>
+        <button class="btn primary" data-action="pay-add">${icon('plus')} Add payment</button>
+        <div class="muted" id="pay-due" style="align-self:center"></div>
+      </div></div>
+      <div class="toolbar">${routeTabs('set-route', rid, { stats: st })}<span class="grow"></span>
         <label class="check"><input type="checkbox" data-action="toggle-billall" ${ui.billAll ? 'checked' : ''}> Show every customer</label></div>
       <div class="toolbar">
         <button class="btn primary" data-action="print-bills">${icon('print')} Print all bills</button>
@@ -738,6 +1011,41 @@
       <div class="hint"><span>Balance = previous balance + today's bill − received. It carries forward to the next day automatically.</span></div>`;
   };
 
+  AFTER.billing = () => {
+    const d = getDay(ui.date);
+    const cb = combobox({
+      value: ui.payCust, placeholder: 'Search customer…', id: 'pay-cust-input',
+      options: () => state.customers.filter((c) => c.active).map((c) => {
+        const due = round2(balanceBefore(c.id, ui.date) + billOf(d, c.id) - payOf(d, c.id));
+        return { value: c.id, label: c.name, search: R(c.routeId)?.name, sub: `${esc(R(c.routeId)?.name || '')} · due <b class="${due > 0.5 ? 'warn-t' : ''}">${money(due)}</b>` };
+      }),
+      onPick: (id) => { ui.payCust = id; showPayDue(); const a = $('#pay-amt'); a.focus(); a.select(); },
+    });
+    $('#pay-cust').appendChild(cb.el);
+    showPayDue();
+  };
+  function showPayDue() {
+    const el = $('#pay-due'); if (!el) return;
+    const c = C(ui.payCust);
+    if (!c) { el.textContent = ''; return; }
+    const d = getDay(ui.date);
+    const due = round2(balanceBefore(c.id, ui.date) + billOf(d, c.id) - payOf(d, c.id));
+    el.innerHTML = `${esc(c.name)} owes <b class="${due > 0.5 ? 'warn-t' : ''}">${money(due)}</b>${payOf(d, c.id) ? ` · already received ${money(payOf(d, c.id))} today` : ''} <button class="btn sm ghost" data-action="pay-fill">Fill full amount</button>`;
+  }
+  function payAdd() {
+    const c = C(ui.payCust);
+    if (!c) { toast('Pick a customer', 'err'); $('#pay-cust-input')?.focus(); return; }
+    const v = parseQty($('#pay-amt').value, 1);
+    if (Number.isNaN(v) || v <= 0) { toast('Enter the amount received', 'err'); $('#pay-amt').focus(); return; }
+    const d = getDay(ui.date, true);
+    d.pay[c.id] = round2(payOf(d, c.id) + v);
+    save();
+    ui.route = c.routeId; ui.payCust = null;
+    toast(`Received ${money(v)} from ${esc(c.name)}`, 'ok');
+    render();
+    $('#pay-cust-input')?.focus();
+  }
+
   function invoiceHTML(cid, date) {
     const c = C(cid); const d = getDay(date);
     const o = d.orders[cid] || {};
@@ -758,6 +1066,38 @@
         <tr class="grand"><td colspan="3">Balance due</td><td class="r">${money(prev + bill - pay)}</td></tr>
       </tbody></table></div>`;
   }
+  function openAddProduct({ name = '', brand, onCreated } = {}) {
+    let brandVal = brand || state.brands[0]?.id;
+    modal({
+      title: 'New product',
+      body: `<div class="form-grid"><div class="field full"><label>Name</label><input class="input" id="np-name" placeholder="e.g. Vimal Gold (1L)" value="${esc(name)}"></div>
+        <div class="field"><label>Brand</label><div id="np-brand-box"></div></div>
+        <div class="field"><label>Pieces per crate (1 = loose)</label><input class="input" id="np-crate" value="1" inputmode="decimal"></div>
+        <div class="field"><label>Default rate ₹</label><input class="input" id="np-rate" inputmode="decimal"></div>
+        <div class="field"><label>Add to routes</label><div style="display:flex;flex-wrap:wrap;gap:10px">${state.routes.map((r) => `<label class="check"><input type="checkbox" class="np-route" value="${r.id}" checked> ${esc(r.name)}</label>`).join('')}</div></div></div>`,
+      foot: `<button class="btn" data-action="modal-close">Cancel</button><button class="btn primary" id="np-save">Add product</button>`,
+    });
+    const colors = ['#0ea5e9', '#ea580c', '#16a34a', '#9333ea', '#e11d48', '#ca8a04'];
+    const bc = combobox({
+      value: brandVal, placeholder: 'Choose or type a brand', id: 'np-brand',
+      options: () => state.brands.map((b) => ({ value: b.id, label: b.name, sub: `<span class="bdot" style="background:${b.color}"></span> ${state.products.filter((x) => x.brand === b.id).length} products` })),
+      allowNew: true, addLabel: 'New brand',
+      onAddNew: (n) => { const b = { id: uid('b'), name: n, color: colors[state.brands.length % colors.length] }; state.brands.push(b); save(); toast(`Brand “${esc(n)}” created`, 'ok'); return b.id; },
+      onPick: (v) => { brandVal = v; },
+    });
+    $('#np-brand-box').appendChild(bc.el);
+    if (name) setTimeout(() => $('#np-crate').focus(), 40);
+    $('#np-save').onclick = () => {
+      const nm = $('#np-name').value.trim(); if (!nm) { toast('Enter a name', 'err'); return; }
+      if (!B(brandVal) || !state.brands.find((b) => b.id === brandVal)) { toast('Choose a brand', 'err'); return; }
+      const p = { id: uid('p'), name: nm, brand: brandVal, crate: Math.max(1, parseQty($('#np-crate').value, 1) || 1), rate: parseQty($('#np-rate').value, 1) || 0, active: true };
+      state.products.push(p);
+      $$('.np-route:checked').forEach((cb) => R(cb.value).productIds.push(p.id));
+      save(); closeModal(); toast('Product added', 'ok');
+      if (onCreated) onCreated(p); else render();
+    };
+  }
+
   function invoiceText(cid, date) {
     const c = C(cid); const d = getDay(date);
     const order = productOrder();
@@ -831,14 +1171,15 @@
       <div class="hint"><span>Use ↑ ↓ to set the delivery order — it's the row order in Order Entry and on printed sheets.</span></div>`;
   };
 
-  function customerForm(c) {
+  function customerForm(c, opts = {}) {
     const isNew = !c;
-    c = c || { id: uid('c'), name: '', routeId: ui.route || state.routes[0]?.id, phone: '', opening: 0, rates: {}, active: true };
+    c = c || { id: uid('c'), name: opts.name || '', routeId: ui.route || state.routes[0]?.id, phone: '', opening: 0, rates: {}, active: true };
+    let routeVal = c.routeId;
     modal({
       title: isNew ? 'New customer' : 'Edit ' + esc(c.name),
       body: `<div class="form-grid">
         <div class="field full"><label>Name</label><input class="input" id="f-name" value="${esc(c.name)}"></div>
-        <div class="field"><label>Route</label><select class="input" id="f-route">${state.routes.map((r) => `<option value="${r.id}" ${r.id === c.routeId ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select></div>
+        <div class="field"><label>Route</label><div id="f-route-box"></div></div>
         <div class="field"><label>Phone (for WhatsApp)</label><input class="input" id="f-phone" value="${esc(c.phone)}" inputmode="tel"></div>
         <div class="field"><label>Opening balance ₹ (amount they owed when you started)</label><input class="input" id="f-open" value="${c.opening || ''}" inputmode="decimal"></div>
         <div class="field"><label>Copy special rates from</label><select class="input" id="f-copy"><option value="">— keep own rates —</option>${state.customers.filter((x) => x.id !== c.id && Object.keys(x.rates).length).map((x) => `<option value="${x.id}">${esc(x.name)} (${esc(R(x.routeId)?.name || '')}, ${Object.keys(x.rates).length} rates)</option>`).join('')}</select></div>
@@ -846,16 +1187,26 @@
       </div>`,
       foot: `${isNew ? '' : `<button class="btn danger" id="f-del" style="margin-right:auto">${icon('trash')} Delete</button>`}<button class="btn" data-action="modal-close">Cancel</button><button class="btn primary" id="f-save">Save</button>`,
     });
+    const rc = combobox({
+      value: routeVal, placeholder: 'Choose or type a route', id: 'f-route',
+      options: () => state.routes.map((r) => ({ value: r.id, label: r.name, sub: `${routeCustomers(r.id).length} customers` })),
+      allowNew: true, addLabel: 'New route',
+      onAddNew: (name) => { const r = { id: uid('r'), name, productIds: [] }; state.routes.push(r); save(); toast(`Route “${esc(name)}” created`, 'ok'); return r.id; },
+      onPick: (v) => { routeVal = v; },
+    });
+    $('#f-route-box').appendChild(rc.el);
     $('#f-save').onclick = () => {
       const name = $('#f-name').value.trim();
       if (!name) { toast('Enter a name', 'err'); return; }
-      c.name = name; c.routeId = $('#f-route').value; c.phone = $('#f-phone').value.trim();
+      if (!R(routeVal)) { toast('Choose a route', 'err'); return; }
+      c.name = name; c.routeId = routeVal; c.phone = $('#f-phone').value.trim();
       c.opening = round2(parseQty($('#f-open').value, 1) || 0); c.active = $('#f-active').checked;
       const from = $('#f-copy').value;
       if (from) c.rates = { ...C(from).rates };
       if (isNew) state.customers.push(c);
-      save(); closeModal(); render();
+      save(); closeModal();
       toast(isNew ? 'Customer added' : 'Saved', 'ok');
+      if (opts.onSaved) opts.onSaved(c); else render();
     };
     if (!isNew) $('#f-del').onclick = async () => {
       const used = Object.values(state.days).some((d) => d.orders[c.id] || d.pay[c.id]);
@@ -1167,23 +1518,27 @@
     'export-rates': exportRates,
     'export-balances': exportBalances,
     'export-range': exportRange,
-    'add-product': (el) => {
-      modal({
-        title: 'New product',
-        body: `<div class="form-grid"><div class="field full"><label>Name</label><input class="input" id="np-name" placeholder="e.g. Vimal Gold (1L)"></div>
-          <div class="field"><label>Brand</label><select class="input" id="np-brand">${state.brands.map((b) => `<option value="${b.id}" ${b.id === el.dataset.id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></div>
-          <div class="field"><label>Pieces per crate (1 = loose)</label><input class="input" id="np-crate" value="1"></div>
-          <div class="field"><label>Default rate ₹</label><input class="input" id="np-rate"></div>
-          <div class="field"><label>Add to routes</label><div style="display:flex;flex-wrap:wrap;gap:10px">${state.routes.map((r) => `<label class="check"><input type="checkbox" class="np-route" value="${r.id}" checked> ${esc(r.name)}</label>`).join('')}</div></div></div>`,
-        foot: `<button class="btn" data-action="modal-close">Cancel</button><button class="btn primary" id="np-save">Add product</button>`,
-      });
-      $('#np-save').onclick = () => {
-        const name = $('#np-name').value.trim(); if (!name) { toast('Enter a name', 'err'); return; }
-        const p = { id: uid('p'), name, brand: $('#np-brand').value, crate: Math.max(1, parseQty($('#np-crate').value, 1) || 1), rate: parseQty($('#np-rate').value, 1) || 0, active: true };
-        state.products.push(p);
-        $$('.np-route:checked').forEach((cb) => R(cb.value).productIds.push(p.id));
-        save(); closeModal(); render(); toast('Product added', 'ok');
-      };
+    'add-product': (el) => openAddProduct({ brand: el.dataset.id }),
+    'order-mode': (el) => { ui.orderMode = el.dataset.id; saveUI(); render(); },
+    'qe-route': (el) => { ui.qeRoute = el.dataset.id; saveUI(); render(); },
+    'qe-pick': (el) => { ui.qeCust = el.dataset.id; ui.qeProd = null; ui.qeFocus = 'prod'; $('#content').scrollTop = 0; render(); },
+    'qe-add': () => qeAdd(),
+    'qe-next': () => { ui.qeCust = null; ui.qeProd = null; ui.qeFocus = 'cust'; render(); },
+    'qe-del': (el) => { const d = getDay(ui.date); setQty(d, ui.qeCust, el.dataset.id, 0); cleanupDay(ui.date); save(); render(); },
+    'qe-repeat': () => {
+      const cid = ui.qeCust;
+      const src = Object.keys(state.days).filter((dt) => dt < ui.date && state.days[dt].orders[cid]).sort().pop();
+      if (!src) { toast('No earlier order for this customer', 'err'); return; }
+      const d = getDay(ui.date, true);
+      d.orders[cid] = {};
+      Object.entries(state.days[src].orders[cid]).forEach(([pid, l]) => { d.orders[cid][pid] = { q: l.q, r: rateOf(cid, pid) }; });
+      save(); render(); toast(`Copied order from ${fmtDate(src)}`, 'ok');
+    },
+    'pay-add': () => payAdd(),
+    'pay-fill': () => {
+      const c = C(ui.payCust); if (!c) return; const d = getDay(ui.date);
+      const due = round2(balanceBefore(c.id, ui.date) + billOf(d, c.id) - payOf(d, c.id));
+      $('#pay-amt').value = due > 0 ? due : ''; $('#pay-amt').focus();
     },
     'del-product': async (el) => {
       const p = P(el.dataset.id);
@@ -1296,6 +1651,11 @@
         save(); if (f === 'rate') render(); break;
       }
       case 'prod-active': P(el.dataset.id).active = el.checked; save(); break;
+      case 'qe-line': {
+        const p = P(el.dataset.id); const v = parseQty(el.value, p?.crate);
+        if (Number.isNaN(v)) { toast('Not a number', 'err'); return; }
+        const d = getDay(ui.date, true); setQty(d, ui.qeCust, el.dataset.id, v); cleanupDay(ui.date); save(); render(); break;
+      }
       case 'brand-color': B(el.dataset.id).color = el.value; save(); render(); break;
       case 'setting':
         state.settings[el.dataset.field] = el.value;
@@ -1321,6 +1681,9 @@
 
   let payEnterNext = false;
   document.addEventListener('keydown', (e) => {
+    if (e.target.id === 'qe-qty' && e.key === 'Enter') { e.preventDefault(); qeAdd(); return; }
+    if (e.target.id === 'pay-amt' && e.key === 'Enter') { e.preventDefault(); payAdd(); return; }
+    if (e.target.matches && e.target.matches('[data-action="qe-line"]') && e.key === 'Enter') { e.target.blur(); return; }
     if (e.target.matches && e.target.matches('[data-action="pay"]') && e.key === 'Enter') {
       e.preventDefault();
       const boxes = $$('[data-action="pay"]'); const i = boxes.indexOf(e.target);
@@ -1330,7 +1693,7 @@
       return;
     }
     if (e.target.matches && e.target.matches('.rate-in') && e.key === 'Enter') { e.target.blur(); return; }
-    if (e.key === 'Escape' && $('#modal-root').innerHTML) { closeModal(); return; }
+    if (e.key === 'Escape' && $('#modal-root').innerHTML && !openCombo) { closeModal(); return; }
     if (e.altKey && !e.ctrlKey && !e.metaKey) {
       const n = parseInt(e.code.replace('Digit', ''), 10);
       if (n >= 1 && n <= PAGES.length) { e.preventDefault(); go(PAGES[n - 1][0]); return; }
@@ -1342,6 +1705,7 @@
 
   document.addEventListener('input', (e) => {
     const el = e.target;
+    if (el.id === 'qe-qty') updateQe();
     if (el.matches('#sheet input')) onGridInput(el, false);
     if (['grid-search', 'rate-search', 'cust-search', 'prod-search'].includes(el.id)) {
       ui.search = el.value;
