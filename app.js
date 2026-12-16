@@ -1,8 +1,10 @@
-/* Dairy Order & Billing — runs fully offline in the browser.
+/* DoodhKhata — dairy orders & billing. Runs fully offline in the browser.
  * Data lives in localStorage (and optionally a linked JSON file on disk).
  */
 (function () {
   'use strict';
+
+  const APP_NAME = 'DoodhKhata';
 
   const STORE_KEY = 'dairyapp.data.v1';
   const UI_KEY = 'dairyapp.ui.v1';
@@ -103,6 +105,7 @@
 
   function migrate() {
     state.settings = state.settings || {};
+    if (state.settings.businessName === 'Siddharth Masas') state.settings.businessName = APP_NAME; // old default name
     state.days = state.days || {};
     state.brands = state.brands || [];
     state.products.forEach((p) => { if (p.active === undefined) p.active = true; });
@@ -311,7 +314,7 @@
   ];
 
   function renderSide() {
-    const name = state.settings.businessName || 'Dairy Distributor';
+    const name = state.settings.businessName || APP_NAME;
     const initials = name.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
     const lastBackup = state.settings.lastBackup ? Math.floor((Date.now() - new Date(state.settings.lastBackup)) / 864e5) : null;
     let fileLine;
@@ -1389,7 +1392,7 @@
       box.className = 'modal-back';
       box.style.background = 'linear-gradient(135deg,#0b1f26,#134e4a)';
       box.innerHTML = `<div class="modal" style="width:min(400px,100%)"><div class="modal-b" style="padding:28px">
-        <div class="brand-mark" style="padding:0 0 16px"><div class="logo">🥛</div><div><div style="font-weight:700;font-size:17px">Dairy Order &amp; Billing</div><div class="muted" style="font-size:13px">Enter the password to open the business data</div></div></div>
+        <div class="brand-mark" style="padding:0 0 16px"><div class="logo">🥛</div><div><div style="font-weight:700;font-size:17px">${APP_NAME}</div><div class="muted" style="font-size:13px">Enter the password to open the business data</div></div></div>
         <form id="unlock-form" style="display:flex;flex-direction:column;gap:10px">
           <input class="input" id="unlock-pass" type="password" placeholder="Password" autocomplete="current-password" style="padding:11px 12px;font-size:16px" autofocus>
           <div id="unlock-err" style="color:var(--danger);font-size:13px;min-height:18px"></div>
